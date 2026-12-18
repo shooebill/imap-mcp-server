@@ -23,6 +23,17 @@ await esbuild.build({
   banner: shebang,
 });
 
+// Build read-only HTTP entry point
+await esbuild.build({
+  entryPoints: ['src/http.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  outfile: 'dist/http.js',
+  external,
+  banner: shebang,
+});
+
 // Build setup entry point
 await esbuild.build({
   entryPoints: ['src/setup.ts'],

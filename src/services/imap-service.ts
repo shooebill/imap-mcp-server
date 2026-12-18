@@ -175,6 +175,7 @@ export function parseRawHeaders(raw: Buffer | string): Record<string, string> {
 
 export class ImapService {
   private connections: Map<string, ConnectionState> = new Map();
+  private opening: Map<string, Promise<ImapFlow>> = new Map();
   private reconnectAttempts: Map<string, number> = new Map();
   private maxReconnectAttempts = 3;
   private accountManager?: AccountManager;
@@ -262,6 +263,21 @@ export class ImapService {
   }
 
   private async ensureConnected(accountId: string): Promise<ImapFlow> {
+    const state = this.connections.get(accountId);
+    if (state?.isConnected && state.client.usable) {
+      return state.client;
+    }
+    // Calls that arrive while a connection is being opened share that attempt.
+    // Otherwise each would open its own, and all but the last would leak.
+    let opening = this.opening.get(accountId);
+    if (!opening) {
+      opening = this.openConnection(accountId).finally(() => this.opening.delete(accountId));
+      this.opening.set(accountId, opening);
+    }
+    return opening;
+  }
+
+  private async openConnection(accountId: string): Promise<ImapFlow> {
     let state = this.connections.get(accountId);
     if (!state) {
       // Auto-connect using stored account credentials
@@ -347,7 +363,14 @@ export class ImapService {
 
   async selectFolder(accountId: string, folderName: string): Promise<any> {
     const client = await this.ensureConnected(accountId);
-    return await client.mailboxOpen(folderName);
+    // mailboxOpen() ignores the lock queue, so without a lock it would switch
+    // the mailbox under another call's SEARCH/FETCH/STORE on this connection.
+    const lock = await client.getMailboxLock(folderName, { readOnly: true });
+    try {
+      return await client.mailboxOpen(folderName, { readOnly: true });
+    } finally {
+      lock.release();
+    }
   }
 
   async getFolderStatus(accountId: string, folderName: string): Promise<{
@@ -400,7 +423,7 @@ export class ImapService {
 
     let lock;
     try {
-      lock = await client.getMailboxLock(folderName);
+      lock = await client.getMailboxLock(folderName, { readOnly: true });
 
       const uids = await this.searchUids(client, criteria, options?.clientSideFallback !== false);
 
@@ -565,7 +588,7 @@ export class ImapService {
     const client = await this.ensureConnected(accountId);
     let lock;
     try {
-      lock = await client.getMailboxLock(folderName);
+      lock = await client.getMailboxLock(folderName, { readOnly: true });
       for await (const msg of client.fetch(uids, { uid: true, headers: true }, { uid: true })) {
         if (!msg.headers) continue;
         result.set(msg.uid, parseRawHeaders(msg.headers));
@@ -631,7 +654,7 @@ export class ImapService {
 
     let lock;
     try {
-      lock = await client.getMailboxLock(folderName);
+      lock = await client.getMailboxLock(folderName, { readOnly: true });
 
       const fetchQuery: any = {
         uid: true,
@@ -740,7 +763,7 @@ export class ImapService {
 
     let lock;
     try {
-      lock = await client.getMailboxLock(folderName);
+      lock = await client.getMailboxLock(folderName, { readOnly: true });
 
       const source = await client.fetchOne(uid, { source: true, flags: true }, { uid: true });
 
@@ -1510,7 +1533,7 @@ export class ImapService {
 
     // 1) Collect Message-IDs from sourceFolder
     const messageIds: string[] = [];
-    let lock = await client.getMailboxLock(sourceFolder);
+    let lock = await client.getMailboxLock(sourceFolder, { readOnly: true });
     try {
       const allUids = await this.searchUids(client, {}, true);
       if (allUids && allUids.length > 0) {
@@ -1530,7 +1553,7 @@ export class ImapService {
 
     // 2) For each Message-ID, search In-Reply-To (and optionally References) in searchFolder
     const foundUids = new Set<number>();
-    lock = await client.getMailboxLock(searchFolder);
+    lock = await client.getMailboxLock(searchFolder, { readOnly: true });
     try {
       if (await this.searchIsBroken(client)) {
         // The server's SEARCH is broken (#138): one HEADER search per
@@ -1589,7 +1612,7 @@ export class ImapService {
       markdownContent?: string;
       bodyFormat: EmailBodyFormat;
     }> = [];
-    lock = await client.getMailboxLock(searchFolder);
+    lock = await client.getMailboxLock(searchFolder, { readOnly: true });
     try {
       const fetchQuery: any = {
         uid: true,
