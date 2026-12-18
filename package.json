@@ -21,6 +21,7 @@
     "build:tsc": "tsc",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
+    "start:http": "node dist/http.js",
     "setup": "tsx src/setup.ts",
     "web": "tsx src/web/server.ts",
     "test": "vitest run",

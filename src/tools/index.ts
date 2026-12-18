@@ -123,14 +123,21 @@ function createFilteredServer(
   return new Proxy(server as any, handler) as McpServer;
 }
 
+/**
+ * Register the tools on `server`.
+ *
+ * `allowedTools`, when given, is the exact set to expose and the environment
+ * is not consulted at all. Without it, {@link resolveEnabledTools} decides.
+ */
 export function registerTools(
   server: McpServer,
   imapService: ImapService,
   accountManager: AccountManager,
   smtpService: SmtpService,
-  spamService: SpamService
+  spamService: SpamService,
+  allowedTools?: readonly string[]
 ): void {
-  const enabled = resolveEnabledTools();
+  const enabled = allowedTools ? new Set(allowedTools) : resolveEnabledTools();
 
   // When `enabled` is null no restriction is configured, so the registrars get
   // the raw server and every tool is registered (original behavior). Otherwise
@@ -153,7 +160,7 @@ export function registerTools(
   // Register spam detection and management tools
   spamTools(target, imapService, spamService);
 
-  if (enabled) {
+  if (enabled && !allowedTools) {
     // Log to stderr only — stdout is the JSON-RPC channel.
     const skipped = seen.size - registered.length;
     console.error(

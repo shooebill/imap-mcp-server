@@ -300,6 +300,21 @@ Add the IMAP MCP server to your Claude Desktop configuration file:
 }
 ```
 
+### Read-only HTTP endpoint
+
+`npm run start:http` (`node dist/http.js`) serves `POST /mcp` over Streamable
+HTTP instead of stdio. It is stateless, requires a bearer token, and always
+exposes the same nine search/read tools; `IMAP_MCP_ENABLED_TOOLS` and
+`IMAP_MCP_READ_ONLY` have no effect on it. `GET /health` returns `{"ok":true}`.
+It speaks plain HTTP, so put a TLS proxy in front of it. It does not read `.env`.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `IMAP_MCP_HTTP_TOKEN` | none (required) | Bearer token, at least 32 printable ASCII characters. Without it the server does not start. |
+| `IMAP_MCP_HTTP_HOST` | `127.0.0.1` | IP address to listen on, or `localhost`. All-interfaces addresses (`0.0.0.0`, `::`) are refused. |
+| `IMAP_MCP_HTTP_PORT` | `3110` | Port to listen on. |
+| `IMAP_MCP_HTTP_ALLOWED_HOSTS` | `<listen address>:<port>,localhost:<port>` | Comma-separated `Host` header values to accept, matched exactly including the port. Setting it replaces the default list. |
+
 ### Restricting tool access (read-only mode / allowlist)
 
 By default all tools are exposed. You can restrict which tools the agent sees
