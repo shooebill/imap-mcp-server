@@ -6,6 +6,7 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createHttpApp, loadHttpConfig, startHttpServer, HTTP_TOOLS } from '../src/http.js';
 import { ImapService } from '../src/services/imap-service.js';
 import { startFakeImapServer } from './helpers/fake-imap-server.js';
@@ -275,6 +276,129 @@ describe('HTTP endpoint', () => {
     for (const reply of replies) {
       if (reply) expect(reply[1].messages[0].subject).toBe(`in ${reply[0]}`);
     }
+  });
+});
+
+describe('HTTP endpoint with SDK clients of both protocol eras', () => {
+  let server: http.Server;
+  let port: number;
+  let imap: Awaited<ReturnType<typeof startFakeImapServer>>;
+  let imapService: ImapService;
+  const log = vi.fn();
+  const allowedHosts = new Set<string>();
+  const accountManager = {
+    resolveAccountId: () => 'a',
+    getAllAccounts: () => [],
+    getAccount: (id: string) => ({
+      id, name: 'test', host: '127.0.0.1', port: imap.port, user: 'u', password: 'p', tls: false,
+    }),
+  };
+  /** What each POST carried (JSON-RPC method, MCP-Protocol-Version) and got back (status, any CORS header). */
+  let wire: Array<{ method: string; version: string | null; status: number; cors: boolean }>;
+
+  beforeAll(async () => {
+    imap = await startFakeImapServer();
+    imapService = new ImapService();
+    imapService.setAccountManager(accountManager as any);
+    const app = createHttpApp(
+      { tokenHash: createHash('sha256').update(TOKEN).digest(), allowedHosts },
+      { imapService, accountManager, smtpService: {}, spamService: {} } as any,
+      log
+    );
+    server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    port = (server.address() as AddressInfo).port;
+    // Node's fetch cannot set Host, so admit the address the client dials.
+    allowedHosts.add(`127.0.0.1:${port}`);
+  });
+
+  afterAll(async () => {
+    await imapService.disconnect('a');
+    await imap.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  beforeEach(() => {
+    log.mockClear();
+    imap.commands.length = 0;
+    wire = [];
+  });
+
+  async function connect(options: ConstructorParameters<typeof Client>[1] = {}, token = TOKEN) {
+    const client = new Client({ name: 'test-client', version: '1.0.0' }, options);
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${token}`, Origin: 'https://evil.example.com' } },
+      fetch: async (url, init) => {
+        const response = await fetch(url, init);
+        if (init?.method === 'POST' && typeof init.body === 'string') {
+          const headers = new Headers(init.headers);
+          wire.push({
+            method: JSON.parse(init.body).method,
+            version: headers.get('mcp-protocol-version'),
+            status: response.status,
+            cors: [...response.headers.keys()].some((h) => h.startsWith('access-control-')),
+          });
+        }
+        return response;
+      },
+    });
+    await client.connect(transport);
+    return client;
+  }
+
+  async function listAndCall(client: Client) {
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(EXPECTED_TOOLS);
+    const result = await client.callTool({ name: 'imap_folder_status', arguments: { folder: 'INBOX' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as any)[0].text)).toMatchObject({ folder: 'INBOX', messages: { total: 1 } });
+    expect(imap.opened().filter((c) => !c.startsWith('EXAMINE '))).toEqual([]);
+    expect(log.mock.calls.map(([entry]) => [entry.tool, entry.result])).toEqual([['imap_folder_status', 'ok']]);
+    expect(wire.some((w) => w.cors)).toBe(false);
+    await client.close();
+  }
+
+  it('serves a 2025-11-25 client that opens with initialize', async () => {
+    const client = await connect();
+    expect(client.getProtocolEra()).toBe('legacy');
+    expect(client.getNegotiatedProtocolVersion()).toBe('2025-11-25');
+    await listAndCall(client);
+    expect(wire.map((w) => w.method)).toEqual([
+      'initialize', 'notifications/initialized', 'tools/list', 'tools/call',
+    ]);
+    expect(wire.every((w) => w.status < 300)).toBe(true);
+  });
+
+  it('serves a client pinned to 2026-07-28 (server/discover, no initialize)', async () => {
+    const client = await connect({ versionNegotiation: { mode: { pin: '2026-07-28' } } });
+    expect(client.getProtocolEra()).toBe('modern');
+    expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28');
+    await listAndCall(client);
+    expect(wire.map((w) => w.method)).toEqual(['server/discover', 'tools/list', 'tools/call']);
+    expect(wire.every((w) => w.version === '2026-07-28' && w.status === 200)).toBe(true);
+  });
+
+  it('lands a negotiating client on 2026-07-28', async () => {
+    const client = await connect({ versionNegotiation: { mode: 'auto' } });
+    expect(client.getProtocolEra()).toBe('modern');
+    await listAndCall(client);
+  });
+
+  it('still requires the bearer token from a 2026-07-28 client', async () => {
+    await expect(
+      connect({ versionNegotiation: { mode: { pin: '2026-07-28' } } }, `${TOKEN}x`)
+    ).rejects.toThrow();
+    expect(wire.map((w) => [w.method, w.status])).toEqual([['server/discover', 401]]);
+  });
+
+  it('answers a bare tools/list without initialize (the health-check script)', async () => {
+    const reply = await request(port, {
+      headers: { Host: `127.0.0.1:${port}` },
+      body: rpc('tools/list'),
+    });
+    expect(reply.status).toBe(200);
+    expect(rpcReply(reply).result.tools.map((t: any) => t.name).sort()).toEqual(EXPECTED_TOOLS);
   });
 });
 

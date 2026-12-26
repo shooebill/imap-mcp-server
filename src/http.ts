@@ -12,9 +12,9 @@ import { realpathSync } from 'fs';
 import { createServer, type Server } from 'http';
 import { BlockList, isIP } from 'net';
 import { pathToFileURL } from 'url';
-import express, { type NextFunction, type Request, type Response } from 'express';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import express, { type NextFunction, type Request as ExpressRequest, type Response as ExpressResponse } from 'express';
+import { toNodeHandler } from '@modelcontextprotocol/node';
+import { createMcpHandler, McpServer, type McpHttpHandler } from '@modelcontextprotocol/server';
 import { AccountManager } from './services/account-manager.js';
 import { ImapService } from './services/imap-service.js';
 import { SmtpService } from './services/smtp-service.js';
@@ -143,7 +143,7 @@ export function createHttpApp(
 
   // Everything up to the body parser runs on headers alone. `Connection: close`
   // stops a rejected client from streaming a body we would otherwise drain.
-  const reject = (res: Response, status: number, error: string) => {
+  const reject = (res: ExpressResponse, status: number, error: string) => {
     res.status(status).set('Connection', 'close').json({ error });
   };
 
@@ -168,8 +168,13 @@ export function createHttpApp(
     next();
   });
 
+  const mcp = createMcpHandler(() => buildServer(services), {
+    // Both default to console, and their messages can quote the request.
+    onerror: () => {},
+    logger: {},
+  });
   app.post('/mcp', express.json({ limit: MAX_BODY_BYTES, type: () => true }), (req, res) =>
-    handleMcpRequest(req, res, services, log)
+    handleMcpRequest(req, res, mcp, log)
   );
   // Stateless: there is no session to stream from (GET) or to end (DELETE).
   app.all('/mcp', (_req, res) => {
@@ -180,7 +185,7 @@ export function createHttpApp(
 
   // Replaces Express' default handler, which prints the error and, for a JSON
   // syntax error, would quote the request body.
-  app.use((err: { status?: unknown }, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: { status?: unknown }, _req: ExpressRequest, res: ExpressResponse, _next: NextFunction) => {
     if (res.headersSent) {
       res.destroy();
       return;
@@ -194,11 +199,88 @@ export function createHttpApp(
   return app;
 }
 
-/** Serve one request with its own McpServer and transport (stateless mode). */
+/** A fresh server exposing only {@link HTTP_TOOLS}; one is built per request. */
+function buildServer(services: HttpServices): McpServer {
+  const server = new McpServer({ name: 'imap-mcp-server', version: PACKAGE_VERSION });
+  registerTools(
+    server,
+    services.imapService,
+    services.accountManager,
+    services.smtpService,
+    services.spamService,
+    HTTP_TOOLS
+  );
+  return server;
+}
+
+type Outcome = Exclude<HttpLogEntry['result'], 'aborted'>;
+
+/** The log outcome of each JSON-RPC response in `value` (one message or a batch). */
+function* outcomes(value: unknown): Generator<[unknown, Outcome]> {
+  for (const message of Array.isArray(value) ? value : [value]) {
+    if (message === null || typeof message !== 'object' || !('id' in message)) continue;
+    if ('result' in message) yield [message.id, (message.result as { isError?: unknown })?.isError ? 'error' : 'ok'];
+    else if ('error' in message) yield [message.id, 'error'];
+  }
+}
+
+/**
+ * Pass `response` through unchanged while reading the JSON-RPC responses it
+ * carries, as a single JSON body or as SSE `data:` events.
+ */
+function observeResponse(response: Response, onMessage: (value: unknown) => void): Response {
+  if (!response.body) return response;
+  const sse = (response.headers.get('content-type') ?? '').includes('text/event-stream');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let data: string[] = [];
+  const parse = (text: string) => {
+    try {
+      onMessage(JSON.parse(text));
+    } catch {
+      // Not JSON-RPC: nothing to log.
+    }
+  };
+  const scan = (final: boolean) => {
+    if (!sse) {
+      if (final) parse(buffer);
+      return;
+    }
+    const lines = buffer.split(/\r\n|\r|\n/);
+    buffer = final ? '' : lines.pop() ?? '';
+    for (const line of lines) {
+      if (line === '') {
+        if (data.length > 0) parse(data.join('\n'));
+        data = [];
+      } else if (line.startsWith('data:')) {
+        data.push(line.slice(line.startsWith('data: ') ? 6 : 5));
+      }
+    }
+    if (final && data.length > 0) parse(data.join('\n'));
+  };
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      buffer += decoder.decode(chunk, { stream: true });
+      scan(false);
+      controller.enqueue(chunk);
+    },
+    flush() {
+      buffer += decoder.decode();
+      scan(true);
+    },
+  }));
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/** Serve one request through the shared handler, which builds a fresh server for it. */
 async function handleMcpRequest(
-  req: Request,
-  res: Response,
-  services: HttpServices,
+  req: ExpressRequest,
+  res: ExpressResponse,
+  mcp: McpHttpHandler,
   log: (entry: HttpLogEntry) => void
 ): Promise<void> {
   // Log by watching responses go out rather than by wrapping handlers, so that
@@ -226,32 +308,23 @@ async function handleMcpRequest(
     }
   }
 
-  const server = new McpServer({ name: 'imap-mcp-server', version: PACKAGE_VERSION });
-  registerTools(
-    server,
-    services.imapService,
-    services.accountManager,
-    services.smtpService,
-    services.spamService,
-    HTTP_TOOLS
-  );
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-
-  const send = transport.send.bind(transport);
-  transport.send = async (message, options) => {
-    if ('result' in message) finish(message.id, message.result.isError ? 'error' : 'ok');
-    else if ('error' in message) finish(message.id, 'error');
-    return send(message, options);
-  };
-
   res.on('close', () => {
     for (const id of [...pending.keys()]) finish(id, 'aborted');
-    // Also closes the transport.
-    server.close().catch(() => {});
   });
 
-  await server.connect(transport);
-  await transport.handleRequest(req, res, req.body);
+  const node = toNodeHandler(
+    {
+      fetch: async (request, options) => {
+        const response = await mcp.fetch(request, options);
+        if (pending.size === 0) return response;
+        return observeResponse(response, (value) => {
+          for (const [id, result] of outcomes(value)) finish(id, result);
+        });
+      },
+    },
+    { onerror: () => {} }
+  );
+  await node(req, res, req.body);
 }
 
 /**

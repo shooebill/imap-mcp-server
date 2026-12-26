@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { ImapService } from '../services/imap-service.js';
 import { SpamService, HeaderRedFlag } from '../services/spam-service.js';
 import { z } from 'zod';
@@ -11,14 +11,14 @@ export function spamTools(
   // Check emails for spam
   server.registerTool('imap_check_spam', {
     description: 'Check emails in a folder for spam. Combines sender-domain checks (known spam/disposable domains, suspicious patterns) with deterministic raw-header analysis: bulk-mailer X-Mailer/User-Agent signatures, Precedence: bulk, DMARC/SPF/DKIM failures in Authentication-Results, and List-Unsubscribe / Reply-To domains that do not match the sender. Header checks catch scam mail from fresh, unlisted domains that pass the domain check. Returns domain-based spam, a separate list of header-flagged mails, and domain statistics.',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('Account ID'),
       folder: z.string().default('INBOX').describe('Folder name'),
       limit: z.coerce.number().default(100).describe('Maximum number of emails to check'),
       from: z.string().optional().describe('Filter by sender (optional)'),
       since: z.string().optional().describe('Check emails since date (YYYY-MM-DD)'),
       includeHeaderChecks: z.boolean().default(true).describe('Also run deterministic raw-header checks (X-Mailer bulk tools, Precedence: bulk, DMARC/SPF/DKIM failures, List-Unsubscribe/Reply-To domain mismatches) on top of the sender-domain check. Fetches message headers in one extra batch round-trip. Set false to skip header analysis and only check sender domains.'),
-    }
+    })
   }, async ({ accountId, folder, limit, from, since, includeHeaderChecks }) => {
     const criteria: any = {};
     if (from) criteria.from = from;
@@ -91,13 +91,13 @@ export function spamTools(
   // Delete spam emails
   server.registerTool('imap_delete_spam', {
     description: 'Find and delete emails from known spam/disposable email domains.',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('Account ID'),
       folder: z.string().default('INBOX').describe('Folder name'),
       limit: z.coerce.number().default(500).describe('Maximum number of emails to check'),
       minConfidence: z.enum(['high', 'medium', 'low']).default('high').describe('Minimum confidence level for spam detection'),
       dryRun: z.boolean().default(true).describe('If true, only report what would be deleted without deleting'),
-    }
+    })
   }, async ({ accountId, folder, limit, minConfidence, dryRun }) => {
     // Destructive: never delete based on a client-side match (#138).
     const messages = await imapService.searchEmails(accountId, folder, {}, { clientSideFallback: false });
@@ -180,12 +180,12 @@ export function spamTools(
   // Get domain statistics
   server.registerTool('imap_domain_stats', {
     description: 'Get statistics about sender domains in a folder. Useful for identifying bulk senders or spam patterns.',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('Account ID'),
       folder: z.string().default('INBOX').describe('Folder name'),
       limit: z.coerce.number().default(500).describe('Maximum number of emails to analyze'),
       minCount: z.coerce.number().default(2).describe('Minimum email count per domain to include'),
-    }
+    })
   }, async ({ accountId, folder, limit, minCount }) => {
     const messages = await imapService.searchEmails(accountId, folder, {});
     const limitedMessages = messages.slice(0, limit);
@@ -226,9 +226,9 @@ export function spamTools(
   // Add custom spam domain
   server.registerTool('imap_add_spam_domain', {
     description: 'Add a domain to the custom spam list. Emails from this domain will be flagged as spam.',
-    inputSchema: {
+    inputSchema: z.object({
       domain: z.string().describe('Domain to add to spam list (e.g., "spammer.com")'),
-    }
+    })
   }, async ({ domain }) => {
     spamService.addSpamDomain(domain);
 
@@ -246,9 +246,9 @@ export function spamTools(
   // Remove custom spam domain
   server.registerTool('imap_remove_spam_domain', {
     description: 'Remove a domain from the custom spam list.',
-    inputSchema: {
+    inputSchema: z.object({
       domain: z.string().describe('Domain to remove from spam list'),
-    }
+    })
   }, async ({ domain }) => {
     spamService.removeSpamDomain(domain);
 
@@ -266,9 +266,9 @@ export function spamTools(
   // Add whitelist domain
   server.registerTool('imap_add_whitelist_domain', {
     description: 'Add a domain to the whitelist. Emails from whitelisted domains will never be flagged as spam.',
-    inputSchema: {
+    inputSchema: z.object({
       domain: z.string().describe('Domain to whitelist (e.g., "trusted.com")'),
-    }
+    })
   }, async ({ domain }) => {
     spamService.addWhitelistDomain(domain);
 
@@ -286,7 +286,7 @@ export function spamTools(
   // List known spam domains
   server.registerTool('imap_list_spam_domains', {
     description: 'List all known spam domains (built-in and custom).',
-    inputSchema: {}
+    inputSchema: z.object({})
   }, async () => {
     const spamDomains = spamService.getKnownSpamDomains();
     const whitelistDomains = spamService.getWhitelistDomains();
@@ -308,12 +308,12 @@ export function spamTools(
   // Delete emails by domain
   server.registerTool('imap_delete_by_domain', {
     description: 'Delete all emails from a specific domain. Useful for cleaning up unwanted newsletters or spam.',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('Account ID'),
       folder: z.string().default('INBOX').describe('Folder name'),
       domain: z.string().describe('Domain to delete emails from (e.g., "spammer.com")'),
       dryRun: z.boolean().default(true).describe('If true, only report what would be deleted'),
-    }
+    })
   }, async ({ accountId, folder, domain, dryRun }) => {
     // Search for emails from the domain
     // Destructive: never delete based on a client-side match (#138).

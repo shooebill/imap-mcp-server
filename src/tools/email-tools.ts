@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { ImapService } from '../services/imap-service.js';
 import { AccountManager } from '../services/account-manager.js';
 import { SmtpService } from '../services/smtp-service.js';
@@ -267,7 +267,7 @@ export function emailTools(
   // Search emails tool
   server.registerTool('imap_search_emails', {
     description: 'Note: on some servers a \'flagged\' or starred message carries a custom keyword (e.g. an Open-Xchange color label or Apple\'s $MailFlagBit*) instead of, or in addition to, the \\Flagged system flag. After any flagged search, inspect each result\'s customKeywords field before concluding a message is or isn\'t flagged — do not rely on the flagged filter alone. Search for emails matching criteria (sender, recipient, subject, body text, date range, read/flagged status). Use this to FIND messages when you know something about them but not their UID — e.g. "emails from amazon last week", "unread invoices". By default searches a single folder (INBOX). Set searchAllFolders=true to scan every mailbox at once — this catches messages filed away by rules (e.g. a receipt routed to a custom folder); Trash/Spam/Drafts are skipped unless you opt in. By default returns lightweight headers (uid, from, subject, date, and folder when searching across folders); set `includeBody=true` to also return the parsed body in one round-trip instead of paying the N+1 cost of calling imap_get_email per match. For the newest messages without criteria, prefer imap_get_latest_emails.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name to search (default: INBOX). Ignored when searchAllFolders is true.'),
       searchAllFolders: z.boolean().default(false).describe('Search across ALL folders instead of just `folder`. Skips Trash/Spam/Drafts and non-selectable folders by default. Use when a message might have been filed/archived/moved and you do not know which folder it is in.'),
@@ -289,7 +289,7 @@ export function emailTools(
       includeBody: z.boolean().default(false).describe('If true, also fetch the parsed message body in the same round-trip and return it alongside headers (avoids the N+1 cost of calling imap_get_email per match). Body is rendered per `bodyFormat` and capped at `bodyMaxLength` characters per field. Off by default to preserve lightweight behavior.'),
       bodyFormat: z.enum(['markdown', 'text', 'html', 'auto']).default('markdown').describe('How to render the body when `includeBody` is true. Mirrors `imap_get_email` — "markdown" (default) returns clean Markdown and omits raw HTML so it never crosses the MCP boundary; "text" returns plain text; "html" returns raw HTML; "auto" prefers substantive text/plain, else Markdown.'),
       bodyMaxLength: z.coerce.number().default(10000).describe('Per-message cap (in characters) for each rendered body field when `includeBody` is true. Defaults to 10000 to match `imap_get_email`.'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, limit, searchAllFolders, includeTrash, includeSpam, includeDrafts, includeBody = false, bodyFormat = 'markdown', bodyMaxLength = 10000, ...searchCriteria }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const criteria: any = {};
@@ -380,7 +380,7 @@ export function emailTools(
   // Get email content tool
   server.registerTool('imap_get_email', {
     description: 'Read the FULL content of a single email by its UID (body, sender/recipients, date, attachment list, optional raw headers and text-attachment previews). By default the body is returned as clean Markdown in markdownContent and raw HTML is omitted so it never crosses the boundary; set bodyFormat to "html" for the legacy raw htmlContent, or "text" for plain text only. Use after imap_search_emails or imap_get_latest_emails gives you a uid. Body text is truncated to maxContentLength to protect the context window — raise it for long messages. To fetch attachment bytes, use imap_download_attachment.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
@@ -389,7 +389,7 @@ export function emailTools(
       includeAttachmentText: z.boolean().default(true).describe('Include text attachment previews when available'),
       maxAttachmentTextChars: z.coerce.number().default(100000).describe('Maximum characters to return per text attachment'),
       includeHeaders: z.boolean().default(false).describe('Include raw email headers (e.g. List-Unsubscribe, List-Unsubscribe-Post)'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid, maxContentLength, bodyFormat, includeAttachmentText, maxAttachmentTextChars, includeHeaders }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const email = await imapService.getEmailContent(accountId, folder, uid, {
@@ -427,11 +427,11 @@ export function emailTools(
   // Upload file tool - writes a file to the server for use as an email attachment
   server.registerTool('imap_upload_file', {
     description: `Upload a file to the server for use as an email attachment. Returns a path that can be used with imap_send_email attachments. This allows sending large attachments without hitting context window limits. Max size: ${MAX_UPLOAD_SIZE} bytes (configurable via IMAP_MAX_UPLOAD_SIZE). Uploads are auto-deleted after ${UPLOAD_TTL_MS} ms (configurable via IMAP_UPLOAD_TTL_MS).`,
-    inputSchema: {
+    inputSchema: z.object({
       filename: z.string().describe('Filename to save as'),
       content: z.string().describe('Base64 encoded file content'),
       contentType: z.string().optional().describe('MIME type (optional, used for metadata only)'),
-    }
+    })
   }, async ({ filename, content, contentType }) => {
     const fs = await import('fs');
     const path = await import('path');
@@ -487,14 +487,14 @@ export function emailTools(
   // Download attachment tool
   server.registerTool('imap_download_attachment', {
     description: 'Download a single attachment from an email (folder + uid + attachment filename/contentId, as listed by imap_get_email). Images are returned inline for viewing; PDFs are saved and their text is extracted inline (extractText); other files are saved to the shared downloads directory (or savePath). Use when the user wants the actual file contents, not just the message body.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
       filename: z.string().describe('Attachment filename or contentId as listed by imap_get_email. Matched exactly first, then Unicode-normalized (NFC/NFD spellings of umlauts and accents are treated as equal); a contentId may be given with or without its angle brackets'),
       savePath: z.string().optional().describe('Optional file path to save the attachment to. If not provided, files are saved to the shared downloads directory.'),
       extractText: z.boolean().default(true).describe('For PDFs, extract and return text content inline'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid, filename, savePath, extractText }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const { content, contentType, filename: resolvedFilename } = await imapService.getAttachmentContent(accountId, folder, uid, filename);
@@ -592,11 +592,11 @@ export function emailTools(
   // Mark email as read tool
   server.registerTool('imap_mark_as_read', {
     description: 'Mark one or many emails as read. Accepts a single UID or an array — pass an array to flag N messages in one IMAP STORE round-trip (useful when triaging).',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: uidList('Email UID, or array of UIDs to mark as read in one call (avoids N round-trips when triaging). All listed UIDs share the same IMAP STORE command, so the operation is atomic at the server level.').nonoptional(),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const result = await imapService.markAsRead(accountId, folder, uid);
@@ -631,11 +631,11 @@ export function emailTools(
   // Mark email as unread tool
   server.registerTool('imap_mark_as_unread', {
     description: 'Mark one or many emails as unread. Accepts a single UID or an array — pass an array to flag N messages in one IMAP STORE round-trip.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: uidList('Email UID, or array of UIDs to mark as unread in one call (avoids N round-trips when triaging). All listed UIDs share the same IMAP STORE command, so the operation is atomic at the server level.').nonoptional(),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const result = await imapService.markAsUnread(accountId, folder, uid);
@@ -670,11 +670,11 @@ export function emailTools(
   // Flag email tool
   server.registerTool('imap_flag_email', {
     description: 'Flag an email — sets the IMAP \\Flagged system flag (shows as a star in Gmail / a flag in Apple Mail). Use this tool when a user asks to star, flag, or mark a message as important.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     await imapService.flagEmail(accountId, folder, uid);
@@ -693,11 +693,11 @@ export function emailTools(
   // Unflag email tool
   server.registerTool('imap_unflag_email', {
     description: 'Unflag an email — removes the IMAP \\Flagged system flag (the star in Gmail, the flag in Apple Mail). Note: some servers (e.g. Open-Xchange / Network Solutions) and Apple Mail also write a separate custom keyword such as $cl_N or $MailFlagBit* when a message is flagged in their client. Removing \\Flagged alone does not clear that keyword, so the message may still display as flagged. If it does, check the message\'s customKeywords via imap_get_email and remove the lingering label with imap_remove_keyword.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     await imapService.unflagEmail(accountId, folder, uid);
@@ -716,12 +716,12 @@ export function emailTools(
   // Add keyword tool
   server.registerTool('imap_add_keyword', {
     description: 'Set an arbitrary custom (non-system) IMAP keyword/label on an email — e.g. a provider color label like Open-Xchange\'s $cl_1..$cl_10, Apple Mail\'s $MailFlagBit0..$MailFlagBit2, or an app tag such as $promotion. Unlike imap_flag_email (which only ever sets the system \\Flagged flag), this passes the keyword through verbatim, but rejects backslash-prefixed system flags (e.g. \\Flagged, \\Seen, \\Deleted) — use the dedicated flag/read tools for those. Not every IMAP server permits custom keywords (see the mailbox\'s PERMANENTFLAGS) — if the server rejects or silently ignores the change, this call fails rather than reporting success.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
       keyword: z.string().describe('IMAP keyword to set, passed through verbatim (e.g. "$cl_3", "$MailFlagBit0", "$Junk")'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid, keyword }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     await imapService.addKeyword(accountId, folder, uid, keyword);
@@ -740,12 +740,12 @@ export function emailTools(
   // Remove keyword tool
   server.registerTool('imap_remove_keyword', {
     description: 'Remove an arbitrary custom (non-system) IMAP keyword/label from an email — e.g. a provider color label like Open-Xchange\'s $cl_1..$cl_10, Apple Mail\'s $MailFlagBit0..$MailFlagBit2, or an app tag such as $promotion. Unlike imap_unflag_email (which only ever clears the system \\Flagged flag), this passes the keyword through verbatim, but rejects backslash-prefixed system flags (e.g. \\Flagged, \\Seen, \\Deleted) — use the dedicated flag/read tools for those. Not every IMAP server permits custom keywords (see the mailbox\'s PERMANENTFLAGS) — if the server rejects or silently ignores the change, this call fails rather than reporting success.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
       keyword: z.string().describe('IMAP keyword to remove, passed through verbatim (e.g. "$cl_3", "$MailFlagBit0", "$Junk")'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid, keyword }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     await imapService.removeKeyword(accountId, folder, uid, keyword);
@@ -764,11 +764,11 @@ export function emailTools(
   // Delete email tool
   server.registerTool('imap_delete_email', {
     description: 'Delete ONE email by folder + uid (moves to Trash or expunges, server-dependent). Destructive and not easily undone — confirm the user means this specific message. To remove many at once use imap_bulk_delete (known uids) or imap_bulk_delete_by_search (by criteria, supports dryRun). To file an email away instead of deleting, use imap_move_email.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uid: z.coerce.number().describe('Email UID'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     await imapService.deleteEmail(accountId, folder, uid);
@@ -787,13 +787,13 @@ export function emailTools(
   // Move email to another folder
   server.registerTool('imap_move_email', {
     description: 'Move an email from one folder to another (e.g., INBOX to Taxes, or INBOX to Archive). Optionally creates the destination folder if it does not exist.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Source folder name'),
       uid: uidList('Single email UID or array of UIDs to move in one call. Pass an array when triaging many messages at once (e.g. "move the 10 invoices I just classified to Archive") to avoid N round-trips.').nonoptional(),
       targetFolder: z.string().describe('Destination folder name'),
       createDestinationIfMissing: z.boolean().optional().describe('If true, create the destination folder before moving when it does not exist (default: false)'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uid, targetFolder, createDestinationIfMissing }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const isBatch = Array.isArray(uid);
@@ -862,12 +862,12 @@ export function emailTools(
   // Bulk delete emails tool
   server.registerTool('imap_bulk_delete', {
     description: 'Delete multiple emails at once with chunking and auto-reconnection. Processes deletions in batches to prevent connection timeouts.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       uids: z.array(z.coerce.number()).describe('Array of email UIDs to delete'),
       chunkSize: z.coerce.number().default(50).describe('Number of emails to delete per batch (default: 50)'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, uids, chunkSize }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const result = await imapService.bulkDelete(accountId, folder, uids, chunkSize);
@@ -892,7 +892,7 @@ export function emailTools(
   // Bulk delete by search criteria tool
   server.registerTool('imap_bulk_delete_by_search', {
     description: 'Search for emails matching criteria and delete them all. Useful for cleaning up spam or unwanted emails. At least one concrete criterion (from, to, subject, before, or since) is REQUIRED — a call with no criteria is refused so it can never wipe an entire folder. Supports dryRun to preview matches first.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       from: z.string().optional().describe('Delete emails from this sender'),
@@ -902,7 +902,7 @@ export function emailTools(
       since: z.string().optional().describe('Delete emails since this date (YYYY-MM-DD)'),
       chunkSize: z.coerce.number().default(50).describe('Number of emails to delete per batch'),
       dryRun: z.boolean().default(false).describe('If true, only return what would be deleted without actually deleting'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, from, to, subject, before, since, chunkSize, dryRun }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const criteria: any = {};
@@ -993,14 +993,14 @@ export function emailTools(
   // Get latest emails tool
   server.registerTool('imap_get_latest_emails', {
     description: 'Get the most recent emails from a folder, newest first. Use this for "what just came in?" / "show my latest inbox messages" when no search filter is needed. By default returns lightweight headers (uid, from, subject, date); set `includeBody=true` to also return the parsed body in one round-trip instead of paying the N+1 cost of calling imap_get_email per message. To filter by sender/subject/date instead, use imap_search_emails.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().default('INBOX').describe('Folder name'),
       count: z.coerce.number().default(10).describe('Number of emails to retrieve'),
       includeBody: z.boolean().default(false).describe('If true, also fetch the parsed message body in the same round-trip and return it alongside headers (avoids the N+1 cost of calling imap_get_email per message). Body is rendered per `bodyFormat` and capped at `bodyMaxLength` characters per field. Off by default to preserve lightweight behavior.'),
       bodyFormat: z.enum(['markdown', 'text', 'html', 'auto']).default('markdown').describe('How to render the body when `includeBody` is true. Mirrors `imap_get_email` — "markdown" (default) returns clean Markdown; "text" returns plain text; "html" returns raw HTML; "auto" prefers substantive text/plain, else Markdown.'),
       bodyMaxLength: z.coerce.number().default(10000).describe('Per-message cap (in characters) for each rendered body field when `includeBody` is true. Defaults to 10000 to match `imap_get_email`.'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder, count, includeBody = false, bodyFormat = 'markdown', bodyMaxLength = 10000 }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const sortedMessages = await imapService.getLatestEmails(accountId, folder, count, { includeBody, bodyFormat, bodyMaxLength });
@@ -1018,7 +1018,7 @@ export function emailTools(
   // Send email tool
   server.registerTool('imap_send_email', {
     description: 'Compose and send a NEW email via the account\'s SMTP server (a copy is saved to Sent unless disabled; account defaultBcc addresses are always BCC\'d when configured). Use for fresh outbound messages. To respond to an existing message use imap_reply_to_email (keeps threading); to pass a message on use imap_forward_email; to store without sending use imap_save_draft. Supports to/cc/bcc, text and/or HTML, and attachments by base64 content or by file path (see imap_upload_file for large files).',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       to: addressList('to', 'Recipient email address(es). Either an array of addresses or a single comma-separated string; both accept "Name <addr@example.com>" form.').nonoptional(),
@@ -1031,7 +1031,7 @@ export function emailTools(
       replyTo: z.string().optional().describe('Reply-to address'),
       attachments: z.array(attachmentSchema).optional().describe('Email attachments'),
       dryRun: z.boolean().default(false).describe('Validate attachments and compose MIME without sending SMTP mail or saving a Sent copy. Use to diagnose attachment payloads safely before sending.'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, from, to, subject, text, html, body, cc, bcc, replyTo, attachments, dryRun }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const account = await accountManager.getAccount(accountId);
@@ -1091,7 +1091,7 @@ export function emailTools(
   // Save draft tool — composes a message and appends it to the Drafts folder with the \Draft flag
   server.registerTool('imap_save_draft', {
     description: 'Save an email as a draft in the Drafts folder (no send). Takes the same fields as imap_send_email (including account defaultBcc when configured).',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       to: addressList('to', 'Recipient email address(es). Either an array of addresses or a single comma-separated string.').optional(),
@@ -1106,7 +1106,7 @@ export function emailTools(
       references: addressList('references', 'References header value(s)').optional(),
       attachments: z.array(attachmentSchema).optional().describe('Email attachments'),
       folder: z.string().optional().describe('Override the Drafts folder name (defaults to auto-detected Drafts folder)'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, from, to, subject, text, html, body, cc, bcc, replyTo, inReplyTo, references, attachments, folder }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const account = await accountManager.getAccount(accountId);
@@ -1158,7 +1158,7 @@ export function emailTools(
   // Reply to email tool
   server.registerTool('imap_reply_to_email', {
     description: 'Reply to an existing email identified by folder + uid. Automatically sets the recipient to the original sender, prefixes the subject with "Re:", and preserves threading (In-Reply-To/References). Set replyAll to also include the original To (and Cc as Cc), excluding the account\'s own address; a Reply-To header on the original is honoured. Use this instead of imap_send_email whenever the user is responding to a message already in a mailbox. Account defaultBcc addresses are always BCC\'d when configured.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       folder: z.string().default('INBOX').describe('Folder containing the original email'),
@@ -1169,7 +1169,7 @@ export function emailTools(
       replyAll: z.boolean().default(false).describe('Reply to all recipients'),
       bcc: bccSchema,
       attachments: z.array(attachmentSchema).optional().describe('Email attachments'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, from, folder, uid, text, html, body, replyAll, bcc, attachments }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const account = await accountManager.getAccount(accountId);
@@ -1226,7 +1226,7 @@ export function emailTools(
   // Forward email tool
   server.registerTool('imap_forward_email', {
     description: 'Forward an existing email (folder + uid) to new recipients, quoting the original message and headers. Optionally include the original attachments. Use when the user wants to pass an existing message on to someone else; use imap_reply_to_email instead to respond to the sender. Account defaultBcc addresses are always BCC\'d when configured.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       from: z.string().optional().describe('Sender identity. Must match the account email/login or an address configured in allowedFrom.'),
       folder: z.string().default('INBOX').describe('Folder containing the original email'),
@@ -1236,7 +1236,7 @@ export function emailTools(
       body: z.string().optional().describe("Alias for 'text' (backward-compat)"),
       bcc: bccSchema,
       includeAttachments: z.boolean().default(true).describe('Include original attachments'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, from, folder, uid, to, text, body, bcc, includeAttachments }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const account = await accountManager.getAccount(accountId);
@@ -1284,7 +1284,7 @@ export function emailTools(
       'Find messages in `searchFolder` that belong to the same conversation threads as messages already in `sourceFolder`. ' +
       'Useful for catching replies that arrived after a thread was sorted. Works on any IMAP server (uses RFC 3501 HEADER search on In-Reply-To and References). ' +
       'Set `includeBody=true` to also return the parsed body for each found thread message in one round-trip — avoids the N+1 cost of calling imap_get_email per thread member.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       sourceFolder: z.string().describe('Folder containing the already-sorted thread messages (e.g. "Review.Articles")'),
       searchFolder: z.string().default('INBOX').describe('Folder to search for related thread messages (default: INBOX)'),
@@ -1292,7 +1292,7 @@ export function emailTools(
       includeBody: z.boolean().default(false).describe('If true, also fetch the parsed message body for each found thread message in the same round-trip and return it alongside headers (avoids the N+1 cost of calling imap_get_email per thread member). Body is rendered per `bodyFormat` and capped at `bodyMaxLength` characters per field.'),
       bodyFormat: z.enum(['markdown', 'text', 'html', 'auto']).default('markdown').describe('How to render the body when `includeBody` is true. Mirrors `imap_get_email` — "markdown" (default) returns clean Markdown; "text" returns plain text; "html" returns raw HTML; "auto" prefers substantive text/plain, else Markdown.'),
       bodyMaxLength: z.coerce.number().default(10000).describe('Per-message cap (in characters) for each rendered body field when `includeBody` is true. Defaults to 10000 to match `imap_get_email`.'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, sourceFolder, searchFolder, searchReferences = true, includeBody = false, bodyFormat = 'markdown', bodyMaxLength = 10000 }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     try {
@@ -1337,11 +1337,11 @@ export function emailTools(
       'Robust to the message having been moved or archived (IMAP UIDs are folder-relative). ' +
       'Pass the returned folder + uid to imap_reply_to_email or imap_get_email. ' +
       'Without `folders`, searches Gmail \\All Mail when present, else INBOX → Archive → Sent → remaining folders.',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('Account ID'),
       messageId: z.string().describe('RFC822 Message-ID, with or without angle brackets'),
       folders: z.array(z.string()).optional().describe('Explicit folders to search, in order (overrides the default order)'),
-    }
+    })
   }, async ({ accountId, messageId, folders }) => {
     const result = await imapService.findEmailByMessageId(accountId, messageId, folders);
     return {

@@ -93,7 +93,7 @@ describe('tool schemas recover stringified arrays', () => {
     schemas.clear();
     const server = {
       registerTool: vi.fn((name: string, config: any) => {
-        schemas.set(name, config.inputSchema);
+        schemas.set(name, config.inputSchema.shape);
       }),
     };
     emailTools(server as any, {} as any, {} as any, {} as any);

@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { AccountManager } from '../services/account-manager.js';
 import { ImapService } from '../services/imap-service.js';
 import { SmtpService } from '../services/smtp-service.js';
@@ -13,7 +13,7 @@ export function accountTools(
   // Add account tool
   server.registerTool('imap_add_account', {
     description: 'Add a new IMAP account configuration',
-    inputSchema: {
+    inputSchema: z.object({
       name: z.string().describe('Friendly name for the account'),
       host: z.string().describe('IMAP server hostname'),
       port: z.coerce.number().default(993).describe('IMAP server port (default: 993)'),
@@ -28,7 +28,7 @@ export function accountTools(
       sentFolder: z.string().optional().describe('Explicit Sent-folder name for saving sent-mail copies (e.g. "Gesendet"). Only needed when auto-detection fails — the server must lack a \\Sent SPECIAL-USE folder. Check names with imap_list_folders'),
       defaultBcc: z.union([z.string(), z.array(z.string())]).optional().describe('Optional BCC address(es) applied automatically to every outbound send, reply, forward, and draft for this account. Merged with any per-call bcc'),
       allowedFrom: z.array(z.string()).optional().describe('Additional sender identities allowed in the From header. The account email and login are always allowed.'),
-    }
+    })
   }, async ({ name, host, port, user, password, tls, allowStartTLS, email, smtpHost, smtpPort, smtpSecure, sentFolder, defaultBcc, allowedFrom }) => {
     const smtp = (smtpHost || smtpPort !== undefined || smtpSecure !== undefined)
       ? {
@@ -70,7 +70,7 @@ export function accountTools(
   // Update account tool — lets callers fix SMTP config (and other fields) on existing accounts
   server.registerTool('imap_update_account', {
     description: 'Update an existing IMAP account. Useful for fixing SMTP settings without removing and re-adding the account.',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('ID of the account to update'),
       name: z.string().optional().describe('New friendly name'),
       host: z.string().optional().describe('IMAP host'),
@@ -89,7 +89,7 @@ export function accountTools(
       sentFolder: z.string().optional().describe('Explicit Sent-folder name for saving sent-mail copies (e.g. "Gesendet"). Overrides auto-detection; pass an empty string to clear the override and re-enable auto-detection. Check names with imap_list_folders'),
       defaultBcc: z.union([z.string(), z.array(z.string())]).optional().describe('Optional BCC address(es) applied automatically to every outbound message for this account. Pass an empty string to clear'),
       allowedFrom: z.array(z.string()).optional().describe('Additional sender identities allowed in the From header. Pass an empty array to clear.'),
-    }
+    })
   }, async ({ accountId, name, host, port, user, password, tls, allowStartTLS, email, smtpHost, smtpPort, smtpSecure, smtpUser, smtpPassword, saveToSent, sentFolder, defaultBcc, allowedFrom }) => {
     const existing = accountManager.getAccount(accountId);
     if (!existing) {
@@ -155,7 +155,7 @@ export function accountTools(
   // List accounts tool
   server.registerTool('imap_list_accounts', {
     description: 'List all configured IMAP accounts',
-    inputSchema: {}
+    inputSchema: z.object({})
   }, async () => {
     const accounts = accountManager.getAllAccounts();
     
@@ -180,9 +180,9 @@ export function accountTools(
   // Remove account tool
   server.registerTool('imap_remove_account', {
     description: 'Remove an IMAP account configuration',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('ID of the account to remove'),
-    }
+    })
   }, async ({ accountId }) => {
     await imapService.disconnect(accountId);
     await accountManager.removeAccount(accountId);
@@ -201,10 +201,10 @@ export function accountTools(
   // Connect to account tool
   server.registerTool('imap_connect', {
     description: 'Connect to an IMAP account',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().optional().describe('Account ID to connect to'),
       accountName: z.string().optional().describe('Account name to connect to'),
-    }
+    })
   }, async ({ accountId, accountName }) => {
     let account;
     
@@ -237,9 +237,9 @@ export function accountTools(
   // Disconnect from account tool
   server.registerTool('imap_disconnect', {
     description: 'Disconnect from an IMAP account',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('Account ID to disconnect from'),
-    }
+    })
   }, async ({ accountId }) => {
     await imapService.disconnect(accountId);
 
@@ -257,9 +257,9 @@ export function accountTools(
   // Test account connection tool (without re-entering password)
   server.registerTool('imap_test_account', {
     description: 'Test an existing account connection without re-entering credentials. Validates IMAP connectivity and returns folder count and message count.',
-    inputSchema: {
+    inputSchema: z.object({
       accountId: z.string().describe('Account ID to test'),
-    }
+    })
   }, async ({ accountId }) => {
     const account = accountManager.getAccount(accountId);
     if (!account) {

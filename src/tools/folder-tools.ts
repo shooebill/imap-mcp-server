@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { ImapService } from '../services/imap-service.js';
 import { AccountManager } from '../services/account-manager.js';
 import { isSystemFlag } from '../types/index.js';
@@ -19,9 +19,9 @@ export function folderTools(
   // List folders tool
   server.registerTool('imap_list_folders', {
     description: 'List all folders/mailboxes for an account (names, hierarchy delimiter, attributes, RFC 6154 special-use role). Use this first to discover exact folder names before searching, moving, or creating subfolders — folder naming varies by provider (e.g. "Archive" vs "[Gmail]/All Mail" vs "INBOX.Archive"). The specialUse field ("\\\\Sent", "\\\\Drafts", "\\\\Trash", "\\\\Junk", "\\\\Archive") identifies a folder\'s role independent of its localized name (e.g. "Gesendet" is the Sent folder when specialUse is "\\\\Sent").',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const folders = await imapService.listFolders(accountId);
@@ -47,10 +47,10 @@ export function folderTools(
   // Get folder status tool
   server.registerTool('imap_folder_status', {
     description: 'Get status information about a folder',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().describe('Folder name'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
 
@@ -91,10 +91,10 @@ export function folderTools(
       'Create a new IMAP folder/mailbox. Most servers also create any missing parent folders ' +
       '(e.g. creating "Archives/2026/2026-05" auto-creates "Archives" and "Archives/2026"). ' +
       'Returns success even if the folder already exists.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folder: z.string().describe('Full folder path to create (e.g. "Archives/2026/2026-05" or "INBOX.Archive")'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folder }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     try {
@@ -130,10 +130,10 @@ export function folderTools(
   // Get unread count tool
   server.registerTool('imap_get_unread_count', {
     description: 'Count unread (unseen) emails per folder, plus a total. Use for "how many unread do I have?" overviews. Defaults to all folders; pass a folders list to limit scope and speed it up.',
-    inputSchema: {
+    inputSchema: z.object({
       ...accountSelector,
       folders: z.array(z.string()).optional().describe('List of folders to check (default: all)'),
-    }
+    })
   }, async ({ accountId: rawAccountId, accountName, folders }) => {
     const accountId = accountManager.resolveAccountId(rawAccountId, accountName);
     const allFolders = await imapService.listFolders(accountId);

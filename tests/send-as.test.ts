@@ -83,7 +83,7 @@ describe('outbound email tools send-as support', () => {
   const mockServer = {
     registerTool: vi.fn((name: string, schema: any, handler: Function) => {
       handlers[name] = handler;
-      schemas[name] = schema.inputSchema;
+      schemas[name] = schema.inputSchema.shape;
     }),
   };
   const account: any = {
